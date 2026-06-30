@@ -1,0 +1,6 @@
+{
+  "name": "AXFT",
+  "description": "Amin's Xray Fragment Tuner (AXFT) - Optimize and benchmark Xray proxy fragment combinations to bypass network restrictions with a clean Material 3 interface.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
