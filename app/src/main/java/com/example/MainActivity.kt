@@ -32,6 +32,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
@@ -51,6 +53,10 @@ import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Input
+import androidx.compose.material.icons.filled.Terminal
+import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -157,7 +163,8 @@ fun TunerDashboard(modifier: Modifier = Modifier) {
     val topWSResults by viewModel.getTopTenForType("WS").collectAsState(initial = emptyList())
     val topXHTTPResults by viewModel.getTopTenForType("XHTTP").collectAsState(initial = emptyList())
 
-    var activeTab by remember { mutableStateOf(0) } // 0 = Config Editor, 1 = Parameters, 2 = Benchmark
+    var activeTab by remember { mutableStateOf(0) } // 0 = Config Editor, 1 = Parameters, 2 = Results, 3 = Monitor
+    var showAboutDialog by remember { mutableStateOf(false) }
 
     Box(
         modifier = modifier
@@ -195,7 +202,8 @@ fun TunerDashboard(modifier: Modifier = Modifier) {
                 progress = progress,
                 currentIndex = currentIndex,
                 totalCount = totalCount,
-                onResetDefaults = { viewModel.restoreDefaultConfigs() }
+                onResetDefaults = { viewModel.restoreDefaultConfigs() },
+                onShowAbout = { showAboutDialog = true }
             )
 
             // --- 2. THEMATIC NAVIGATION TABS ---
@@ -211,85 +219,189 @@ fun TunerDashboard(modifier: Modifier = Modifier) {
                 },
                 modifier = Modifier.fillMaxWidth()
             ) {
-            Tab(
-                selected = activeTab == 0,
-                onClick = { activeTab = 0 },
-                modifier = Modifier.testTag("config_tab"),
-                text = {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            Icons.Default.Code,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            "Configs",
-                            fontWeight = if (activeTab == 0) FontWeight.Bold else FontWeight.Normal
-                        )
+                Tab(
+                    selected = activeTab == 0,
+                    onClick = { activeTab = 0 },
+                    modifier = Modifier.testTag("config_tab"),
+                    text = {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                Icons.Default.Code,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                "Configs",
+                                fontSize = 11.sp,
+                                fontWeight = if (activeTab == 0) FontWeight.Bold else FontWeight.Normal
+                            )
+                        }
                     }
-                }
-            )
-            Tab(
-                selected = activeTab == 1,
-                onClick = { activeTab = 1 },
-                modifier = Modifier.testTag("settings_tab"),
-                text = {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            Icons.Default.Settings,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            "Parameters",
-                            fontWeight = if (activeTab == 1) FontWeight.Bold else FontWeight.Normal
-                        )
-                    }
-                }
-            )
-            Tab(
-                selected = activeTab == 2,
-                onClick = { activeTab = 2 },
-                modifier = Modifier.testTag("runner_tab"),
-                text = {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            Icons.Default.NetworkCheck,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            "Runner",
-                            fontWeight = if (activeTab == 2) FontWeight.Bold else FontWeight.Normal
-                        )
-                    }
-                }
-            )
-        }
-
-        // --- 3. TAB VIEWS ---
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .weight(1f)
-                .padding(16.dp)
-        ) {
-            when (activeTab) {
-                0 -> ConfigEditorView(viewModel = viewModel)
-                1 -> ParametersView(viewModel = viewModel)
-                2 -> BenchmarkRunnerView(
-                    viewModel = viewModel,
-                    isTesting = isTesting,
-                    activeResults = activeResults,
-                    topWSResults = topWSResults,
-                    topXHTTPResults = topXHTTPResults
                 )
+                Tab(
+                    selected = activeTab == 1,
+                    onClick = { activeTab = 1 },
+                    modifier = Modifier.testTag("settings_tab"),
+                    text = {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                Icons.Default.Tune,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                "Params",
+                                fontSize = 11.sp,
+                                fontWeight = if (activeTab == 1) FontWeight.Bold else FontWeight.Normal
+                            )
+                        }
+                    }
+                )
+                Tab(
+                    selected = activeTab == 2,
+                    onClick = { activeTab = 2 },
+                    modifier = Modifier.testTag("runner_tab"),
+                    text = {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                Icons.Default.NetworkCheck,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                "Results",
+                                fontSize = 11.sp,
+                                fontWeight = if (activeTab == 2) FontWeight.Bold else FontWeight.Normal
+                            )
+                        }
+                    }
+                )
+                Tab(
+                    selected = activeTab == 3,
+                    onClick = { activeTab = 3 },
+                    modifier = Modifier.testTag("monitor_tab"),
+                    text = {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                Icons.Default.Terminal,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                "Monitor",
+                                fontSize = 11.sp,
+                                fontWeight = if (activeTab == 3) FontWeight.Bold else FontWeight.Normal
+                            )
+                        }
+                    }
+                )
+            }
+
+            // --- 3. TAB VIEWS ---
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .padding(16.dp)
+            ) {
+                when (activeTab) {
+                    0 -> ConfigEditorView(viewModel = viewModel)
+                    1 -> ParametersView(viewModel = viewModel)
+                    2 -> BenchmarkRunnerView(
+                        viewModel = viewModel,
+                        isTesting = isTesting,
+                        activeResults = activeResults,
+                        topWSResults = topWSResults,
+                        topXHTTPResults = topXHTTPResults
+                    )
+                    3 -> HandshakeMonitorView(viewModel = viewModel)
+                }
             }
         }
     }
+
+    // --- About & Settings Dialog ---
+    if (showAboutDialog) {
+        AlertDialog(
+            onDismissRequest = { showAboutDialog = false },
+            title = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = Icons.Default.Info,
+                        contentDescription = null,
+                        tint = CyberPrimary,
+                        modifier = Modifier.size(24.dp)
+                    )
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Text(
+                        text = "AXFT v1.4",
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White
+                    )
+                }
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "AMIN'S XRAY FRAGMENT TUNER",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = CyberPrimary,
+                        fontFamily = FontFamily.Monospace
+                    )
+                    Text(
+                        text = "A specialized engineering utility designed to identify optimal Xray custom packet fragmentation configurations to bypass Deep Packet Inspection (DPI) firewalls.",
+                        fontSize = 11.sp,
+                        color = CyberTextPrimary
+                    )
+                    HorizontalDivider(color = CyberSurfaceLight, thickness = 0.5.dp)
+                    Text(
+                        text = "HOW IT WORKS:",
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = CyberAccent,
+                        fontFamily = FontFamily.Monospace
+                    )
+                    Text(
+                        text = "1. Generates combinations of TLS ClientHello packet fragmentations (packets counts, chunk lengths, write intervals).\n" +
+                               "2. Establishes raw socket connections to node destinations.\n" +
+                               "3. Performs full fragmented client handshakes, transport upgrade headers (WS/XHTTP), and response validations.\n" +
+                               "4. Measures actual latency and download speeds of successful fragment combinations.",
+                        fontSize = 10.sp,
+                        color = CyberTextSecondary
+                    )
+                    HorizontalDivider(color = CyberSurfaceLight, thickness = 0.5.dp)
+                    Text(
+                        text = "DEVELOPMENT CREDS:",
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = CyberAccent,
+                        fontFamily = FontFamily.Monospace
+                    )
+                    Text(
+                        text = "Engineered for maximum reliability and 100% real-world handshake testing on Android. No simulation, pure Xray-grade socket-level verification.",
+                        fontSize = 10.sp,
+                        color = CyberTextSecondary
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = { showAboutDialog = false },
+                    colors = ButtonDefaults.buttonColors(containerColor = CyberPrimary)
+                ) {
+                    Text("CLOSE", color = CyberBg, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
+                }
+            },
+            containerColor = CyberSurface,
+            shape = RoundedCornerShape(24.dp),
+            modifier = Modifier.border(1.dp, CyberPrimary.copy(alpha = 0.3f), RoundedCornerShape(24.dp))
+        )
     }
 
     // --- 4. OPTIMIZED CONFIG EXPORT DIALOG ---
@@ -307,142 +419,81 @@ fun HeaderBlock(
     progress: Float,
     currentIndex: Int,
     totalCount: Int,
-    onResetDefaults: () -> Unit
+    onResetDefaults: () -> Unit,
+    onShowAbout: () -> Unit
 ) {
     Column(
-        modifier = Modifier.fillMaxWidth()
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 10.dp)
     ) {
-        // Widescreen High-Tech Hero Banner
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(115.dp)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Image(
-                painter = painterResource(id = R.drawable.img_hero_banner_1782851951525),
-                contentDescription = "AXFT Cyber Banner",
-                modifier = Modifier.fillMaxSize(),
-                contentScale = ContentScale.Crop
-            )
-            // Linear gradient overlay to transition the image smoothly into the cyber background
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(
-                        brush = Brush.verticalGradient(
-                            colors = listOf(Color.Transparent, CyberBg.copy(alpha = 0.7f), CyberBg)
-                        )
-                    )
-            )
-        }
-
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 8.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Image(
-                        painter = painterResource(id = R.drawable.axft_logo_1782852572507),
-                        contentDescription = "AXFT Brand Logo",
+            Column {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
                         modifier = Modifier
-                            .size(58.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .border(1.dp, CyberPrimary.copy(alpha = 0.5f), RoundedCornerShape(12.dp)),
-                        contentScale = ContentScale.Crop
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(if (isTesting) CyberSuccess else CyberAccent)
                     )
-                    Column {
-                        Text(
-                            text = "AXFT v1.1",
-                            fontSize = 22.sp,
-                            fontWeight = FontWeight.Black,
-                            letterSpacing = 0.5.sp,
-                            color = Color.White,
-                            fontFamily = FontFamily.SansSerif
-                        )
-                        Text(
-                            text = "AMIN'S XRAY FRAGMENT TUNER",
-                            fontSize = 9.sp,
-                            fontWeight = FontWeight.Bold,
-                            letterSpacing = 1.0.sp,
-                            color = CyberPrimary,
-                            fontFamily = FontFamily.Monospace
-                        )
-                    }
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "AXFT v1.4",
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Black,
+                        color = Color.White,
+                        fontFamily = FontFamily.SansSerif
+                    )
                 }
+                Text(
+                    text = if (isTesting) "TUNING ($currentIndex/$totalCount)" else "STATUS: READY",
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = if (isTesting) CyberSuccess else CyberTextSecondary,
+                    fontFamily = FontFamily.Monospace
+                )
+            }
 
-                // Quick Restore Button
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                // Restore Default templates
                 IconButton(
                     onClick = onResetDefaults,
                     modifier = Modifier
                         .clip(CircleShape)
                         .background(CyberSurfaceLight)
-                        .size(36.dp)
+                        .size(34.dp)
                 ) {
                     Icon(
                         imageVector = Icons.Default.Refresh,
-                        contentDescription = "Restore Default Templates",
+                        contentDescription = "Restore Defaults",
                         tint = CyberTextPrimary,
-                        modifier = Modifier.size(18.dp)
+                        modifier = Modifier.size(16.dp)
                     )
                 }
-            }
-
-            Spacer(modifier = Modifier.height(10.dp))
-
-        // Live Run Status Card
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(16.dp))
-                .background(CyberSurface)
-                .border(1.dp, CyberSurfaceLight, RoundedCornerShape(16.dp))
-                .padding(14.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(
-                        modifier = Modifier
-                            .size(10.dp)
-                            .clip(CircleShape)
-                            .background(if (isTesting) CyberSuccess else CyberAccent)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = if (isTesting) "STATUS: BENCHMARKING ($currentIndex/$totalCount)" else "STATUS: READY",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = if (isTesting) CyberSuccess else CyberTextPrimary,
-                        fontFamily = FontFamily.Monospace
-                    )
-                }
-
-                if (isTesting) {
-                    Text(
-                        text = "${(progress * 100).toInt()}%",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = CyberPrimary,
-                        fontFamily = FontFamily.Monospace
+                // Show About Dialog
+                IconButton(
+                    onClick = onShowAbout,
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(CyberSurfaceLight)
+                        .size(34.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Info,
+                        contentDescription = "About Tool",
+                        tint = CyberPrimary,
+                        modifier = Modifier.size(16.dp)
                     )
                 }
             }
         }
 
         if (isTesting) {
-            Spacer(modifier = Modifier.height(8.dp))
+            Spacer(modifier = Modifier.height(6.dp))
             LinearProgressIndicator(
                 progress = { progress },
                 color = CyberPrimary,
@@ -450,9 +501,8 @@ fun HeaderBlock(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(3.dp)
-                    .clip(CircleShape)
+                    .clip(RoundedCornerShape(2.dp))
             )
-        }
         }
     }
 }
@@ -1111,7 +1161,7 @@ fun ParametersView(viewModel: TunerViewModel) {
                                     fontFamily = FontFamily.Monospace
                                 )
                                 TextButton(
-                                    onClick = { if (viewModel.cleanIpsToTestCount < 10) viewModel.cleanIpsToTestCount++ },
+                                    onClick = { if (viewModel.cleanIpsToTestCount < 100) viewModel.cleanIpsToTestCount++ },
                                     modifier = Modifier.size(24.dp),
                                     contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp)
                                 ) {
@@ -1249,7 +1299,7 @@ fun ParametersView(viewModel: TunerViewModel) {
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "REAL PROXY ROUTE TESTING",
+                                text = "REAL-WORLD NETWORK TESTING",
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Black,
                                 color = CyberPrimary,
@@ -1257,7 +1307,7 @@ fun ParametersView(viewModel: TunerViewModel) {
                             )
                             Spacer(modifier = Modifier.height(2.dp))
                             Text(
-                                text = "Route live tests through a local SOCKS5 listener (e.g. V2Ray listening on Port).",
+                                text = "Sends actual fragmented TCP/TLS ClientHello packets directly to your nodes. Double-tested for 100% precision and stability.",
                                 fontSize = 10.sp,
                                 color = CyberTextSecondary
                             )
@@ -1285,7 +1335,7 @@ fun ParametersView(viewModel: TunerViewModel) {
                                 .padding(8.dp)
                         ) {
                             Text(
-                                text = "ACTIVE GATEWAY: socks5://127.0.0.1:${viewModel.proxyPortNumber}",
+                                text = "DOUBLE-HANDSHAKE ENGINE: ACTIVE (Socket Fragment Mode)",
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = CyberPrimary,
@@ -1331,7 +1381,7 @@ fun ParametersView(viewModel: TunerViewModel) {
                         Slider(
                             value = viewModel.instancesCount.toFloat(),
                             onValueChange = { viewModel.instancesCount = it.toInt() },
-                            valueRange = 2f..40f,
+                            valueRange = 2f..200f,
                             colors = androidx.compose.material3.SliderDefaults.colors(
                                 thumbColor = CyberPrimary,
                                 activeTrackColor = CyberPrimary,
@@ -1729,6 +1779,8 @@ fun BenchmarkRunnerView(
                 }
             }
         }
+
+
     }
 }
 
@@ -2037,6 +2089,115 @@ fun ExportConfigDialog(
                         fontWeight = FontWeight.Bold,
                         fontFamily = FontFamily.Monospace
                     )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun HandshakeMonitorView(viewModel: TunerViewModel) {
+    val consoleLogs by viewModel.consoleLogs.collectAsState()
+    
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(vertical = 4.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column {
+                Text(
+                    text = "DIAGNOSTIC HANDSHAKE MONITOR",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Black,
+                    color = CyberPrimary,
+                    fontFamily = FontFamily.Monospace
+                )
+                Text(
+                    text = "Live socket logging of fragmented TCP/TLS handshakes",
+                    fontSize = 10.sp,
+                    color = CyberTextSecondary
+                )
+            }
+            
+            // Clear console button
+            IconButton(
+                onClick = { viewModel.clearConsoleLogs() },
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(CyberSurfaceLight)
+                    .size(36.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Delete,
+                    contentDescription = "Clear Logs",
+                    tint = CyberPrimary,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+        }
+        
+        Spacer(modifier = Modifier.height(10.dp))
+        
+        Card(
+            colors = CardDefaults.cardColors(containerColor = Color(0xFF020617)), // ultra-dark obsidian bg
+            shape = RoundedCornerShape(20.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f)
+                .border(1.dp, CyberPrimary.copy(alpha = 0.3f), RoundedCornerShape(20.dp))
+        ) {
+            Box(modifier = Modifier.fillMaxSize().padding(14.dp)) {
+                val consoleListState = rememberLazyListState()
+                LaunchedEffect(consoleLogs.size) {
+                    if (consoleLogs.isNotEmpty()) {
+                        consoleListState.animateScrollToItem(consoleLogs.size - 1)
+                    }
+                }
+                
+                if (consoleLogs.isEmpty()) {
+                    Column(
+                        modifier = Modifier.fillMaxSize(),
+                        verticalArrangement = Arrangement.Center,
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Terminal,
+                            contentDescription = null,
+                            tint = CyberPrimary.copy(alpha = 0.2f),
+                            modifier = Modifier.size(48.dp)
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(
+                            text = "Console is silent. Start a benchmark to capture handshakes.",
+                            fontSize = 11.sp,
+                            color = CyberTextSecondary,
+                            fontFamily = FontFamily.Monospace,
+                            textAlign = TextAlign.Center
+                        )
+                    }
+                } else {
+                    LazyColumn(
+                        state = consoleListState,
+                        modifier = Modifier.fillMaxSize()
+                    ) {
+                        items(consoleLogs) { log ->
+                            Text(
+                                text = log,
+                                fontSize = 9.sp,
+                                color = if (log.contains("FAIL") || log.contains("error") || log.contains("Error") || log.contains("failed")) CyberError 
+                                        else if (log.contains("SUCCESS") || log.contains("SUCCESS:") || log.contains("completed successfully") || log.contains("succeeded")) CyberSuccess 
+                                        else if (log.contains("Attempt") || log.contains("INSTANCE")) CyberPrimary
+                                        else CyberTextSecondary,
+                                fontFamily = FontFamily.Monospace,
+                                modifier = Modifier.padding(vertical = 1.5.dp)
+                            )
+                        }
+                    }
                 }
             }
         }

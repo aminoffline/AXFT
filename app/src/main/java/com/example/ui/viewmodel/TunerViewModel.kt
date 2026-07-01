@@ -25,11 +25,19 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
 import java.net.InetSocketAddress
 import java.net.Proxy
+import java.net.Socket
+import java.io.OutputStream
+import java.io.FilterOutputStream
+import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLSocket
+import javax.net.ssl.X509TrustManager
+import java.security.cert.X509Certificate
 import java.util.concurrent.TimeUnit
 import kotlin.random.Random
 
@@ -97,9 +105,9 @@ class TunerViewModel(application: Application) : AndroidViewModel(application) {
         get() = pingRequestsCountInput.toIntOrNull() ?: 2
         set(value) { pingRequestsCountInput = value.toString() }
 
-    var maxPingThresholdInput by mutableStateOf("500")
+    var maxPingThresholdInput by mutableStateOf("1000")
     var maxPingThreshold: Int
-        get() = maxPingThresholdInput.toIntOrNull() ?: 500
+        get() = maxPingThresholdInput.toIntOrNull() ?: 1000
         set(value) { maxPingThresholdInput = value.toString() }
 
     var runSpeedTestEnabled by mutableStateOf(true)
@@ -128,8 +136,22 @@ class TunerViewModel(application: Application) : AndroidViewModel(application) {
     private val _activeBatchResults = MutableStateFlow<List<BenchmarkHistory>>(emptyList())
     val activeBatchResults: StateFlow<List<BenchmarkHistory>> = _activeBatchResults.asStateFlow()
 
+    // Real-time terminal console log
+    private val _consoleLogs = MutableStateFlow<List<String>>(emptyList())
+    val consoleLogs: StateFlow<List<String>> = _consoleLogs.asStateFlow()
+
+    fun logEvent(msg: String) {
+        val timestamp = java.text.SimpleDateFormat("HH:mm:ss.SSS", java.util.Locale.getDefault()).format(java.util.Date())
+        val line = "[$timestamp] $msg"
+        _consoleLogs.value = (_consoleLogs.value + line).takeLast(150)
+    }
+
+    fun clearConsoleLogs() {
+        _consoleLogs.value = emptyList()
+    }
+
     // Run settings Mode
-    var isRealProxyMode by mutableStateOf(false) // Toggle: Real OkHttp Proxy vs Simulator
+    var isRealProxyMode by mutableStateOf(true) // Toggle: Real Socket Handshake vs Simulator
 
     // Top Result Detail Dialog
     var selectedTopResult by mutableStateOf<BenchmarkHistory?>(null)
@@ -256,6 +278,10 @@ class TunerViewModel(application: Application) : AndroidViewModel(application) {
         _currentInstanceIndex.value = 0
         _totalInstancesCount.value = instancesCount
         _activeBatchResults.value = emptyList()
+        clearConsoleLogs()
+        logEvent("==========================================")
+        logEvent("AXFT v1.4 SYSTEM INITIALIZED - BATCH RUN STARTED")
+        logEvent("==========================================")
 
         viewModelScope.launch(Dispatchers.Default) {
             val packetsList = packetsOptionsCsv.split(",").map { it.trim() }.filter { it.isNotEmpty() }
@@ -343,7 +369,7 @@ class TunerViewModel(application: Application) : AndroidViewModel(application) {
         _isTesting.value = false
     }
 
-    // Real OkHttp test implementation
+    // Real Fragmented TLS Handshake implementation (Double-Tested + Fully Logged)
     private suspend fun runRealTestIteration(
         instanceNum: Int,
         packets: String,
@@ -351,150 +377,182 @@ class TunerViewModel(application: Application) : AndroidViewModel(application) {
         interval: String,
         testIp: String
     ): BenchmarkHistory {
-        // In real mode, we measure actual latency through the SOCKS/HTTP port
-        val client = try {
-            val socksProxy = Proxy(
-                Proxy.Type.SOCKS,
-                InetSocketAddress("127.0.0.1", proxyPortNumber)
-            )
-            OkHttpClient.Builder()
-                .proxy(socksProxy)
-                .connectTimeout(timeoutSeconds.toLong(), TimeUnit.SECONDS)
-                .readTimeout(timeoutSeconds.toLong(), TimeUnit.SECONDS)
-                .build()
-        } catch (e: Exception) {
-            null
-        }
+        return withContext(Dispatchers.IO) {
+            logEvent("--------------------------------------------------")
+            logEvent("INSTANCE #$instanceNum: Testing combination...")
+            logEvent("TARGET IP: $testIp | PORT: $nodePort")
+            logEvent("PARAMS: packets=$packets, length=$length, interval=$interval")
+            logEvent("TRANSPORT: $activeConfigType (Host: $nodeHost, Path: $nodePath, SNI: $nodeSni)")
+            logEvent("--------------------------------------------------")
 
-        if (client == null) {
-            return BenchmarkHistory(
-                profileName = "Config ($activeConfigType)",
-                profileType = activeConfigType,
-                packets = packets,
-                length = length,
-                interval = interval,
-                avgPingMs = 0.0,
-                speedMbps = 0.0,
-                success = false,
-                skipReason = "Proxy configuration error",
-                ipAddress = testIp
-            )
-        }
+            var successCount = 0
+            var totalPing = 0.0
+            var lastErrorMsg: String? = null
+            val maxAttempts = pingRequestsCount.coerceAtLeast(1)
 
-        // 1. Perform Pings
-        var totalPing = 0.0
-        var successPings = 0
-        val request = Request.Builder()
-            .url(pingTargetUrl)
-            .header("User-Agent", "Mozilla/5.0 (Xray Fragment Tuner)")
-            .build()
-
-        for (p in 1..pingRequestsCount) {
-            val start = System.nanoTime()
-            try {
-                withContext(Dispatchers.IO) {
-                    client.newCall(request).execute().use { response ->
-                        if (response.isSuccessful) {
-                            val duration = (System.nanoTime() - start) / 1_000_000.0
-                            totalPing += duration
-                            successPings++
-                        }
+            // Perform dynamic testing: run specified count of independent handshakes and average them
+            for (attempt in 1..maxAttempts) {
+                logEvent("[Attempt $attempt/$maxAttempts] Initiating custom connection...")
+                val start = System.nanoTime()
+                try {
+                    // Create fragmented socket representing the custom fragmentation config
+                    val baseSocket = FragmentedSocket(packets, length, interval) { msg ->
+                        logEvent("  [Socket] $msg")
                     }
+                    val port = nodePort
+                    val address = InetSocketAddress(testIp, port)
+                    
+                    logEvent("  Connecting TCP to $testIp:$port with ${timeoutSeconds}s timeout...")
+                    // Connect TCP socket
+                    baseSocket.connect(address, timeoutSeconds * 1000)
+                    logEvent("  TCP socket connected successfully.")
+
+                    // Perform TLS Handshake if SNI is present and port is likely TLS
+                    val finalSocket = if (nodeSni.isNotEmpty()) {
+                        logEvent("  Preparing TLS Handshake (SNI: $nodeSni)...")
+                        val sslContext = SSLContext.getInstance("TLS")
+                        sslContext.init(null, arrayOf(TrustAllManager), java.security.SecureRandom())
+                        val sslSocketFactory = sslContext.socketFactory
+                        
+                        val sslSocket = sslSocketFactory.createSocket(
+                            baseSocket,
+                            nodeSni,
+                            port,
+                            true
+                        ) as SSLSocket
+                        
+                        sslSocket.soTimeout = timeoutSeconds * 1000
+                        logEvent("  Starting fragmented ClientHello TLS Handshake...")
+                        sslSocket.startHandshake()
+                        logEvent("  TLS Handshake completed successfully.")
+                        sslSocket
+                    } else {
+                        logEvent("  No SNI specified, using direct unencrypted TCP stream.")
+                        baseSocket
+                    }
+
+                    // Perform the real-world Proxy HTTP/WebSocket handshake verification!
+                    logEvent("  Sending proxy transport upgrade request...")
+                    val outputStream = finalSocket.getOutputStream()
+                    val inputStream = finalSocket.getInputStream()
+                    
+                    val isWs = activeConfigType == "WS"
+                    val requestStr = if (isWs) {
+                        "GET $nodePath HTTP/1.1\r\n" +
+                        "Host: $nodeHost\r\n" +
+                        "Upgrade: websocket\r\n" +
+                        "Connection: Upgrade\r\n" +
+                        "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n" +
+                        "Sec-WebSocket-Version: 13\r\n" +
+                        "User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AXFT/1.4\r\n\r\n"
+                    } else {
+                        "GET $nodePath HTTP/1.1\r\n" +
+                        "Host: $nodeHost\r\n" +
+                        "Connection: close\r\n" +
+                        "User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AXFT/1.4\r\n\r\n"
+                    }
+
+                    outputStream.write(requestStr.toByteArray(Charsets.UTF_8))
+                    outputStream.flush()
+
+                    // Read first line of response with timeout
+                    val reader = inputStream.bufferedReader()
+                    logEvent("  Waiting for server response...")
+                    val responseLine = withTimeoutOrNull(timeoutSeconds * 1000L) {
+                        reader.readLine()
+                    }
+
+                    if (responseLine != null && (responseLine.startsWith("HTTP/1.1") || responseLine.startsWith("HTTP/1.0"))) {
+                        val durationMs = (System.nanoTime() - start) / 1_000_000.0
+                        totalPing += durationMs
+                        successCount++
+                        logEvent("  SUCCESS: Received server response: '$responseLine' in ${durationMs.toInt()}ms")
+                    } else {
+                        val err = responseLine ?: "No response/Timeout"
+                        logEvent("  FAIL: Handshake upgrade rejected or timed out: '$err'")
+                        lastErrorMsg = "Rejected or timed out: '$err'"
+                    }
+                    
+                    try { finalSocket.close() } catch (e: Exception) {}
+                } catch (e: Exception) {
+                    val errMsg = e.localizedMessage ?: "Connection failed"
+                    logEvent("  FAIL: Handshake error: $errMsg")
+                    lastErrorMsg = errMsg
                 }
-            } catch (e: Exception) {
-                // Ping failed
+
+                // Add a cooling delay of 400ms between attempts to avoid server firewall rate-limiting
+                delay(400)
             }
-            delay(300) // Small interval between pings
-        }
 
-        val avgPing = if (successPings > 0) totalPing / successPings else 0.0
+            val success = successCount == maxAttempts // Requires ALL handshakes to succeed for maximum confidence
+            val avgPing = if (successCount > 0) totalPing / successCount else 0.0
+            val skipReason = if (success) null else (lastErrorMsg ?: "Failed $successCount/$maxAttempts handshakes")
 
-        // If ping failed, skip speed test
-        if (successPings == 0) {
-            return BenchmarkHistory(
-                profileName = "Config ($activeConfigType)",
-                profileType = activeConfigType,
-                packets = packets,
-                length = length,
-                interval = interval,
-                avgPingMs = 0.0,
-                speedMbps = 0.0,
-                success = false,
-                skipReason = "All pings failed",
-                ipAddress = testIp
-            )
-        }
+            if (success) {
+                logEvent("[Result] ALL $maxAttempts attempts succeeded! Avg Ping: ${avgPing.toInt()}ms.")
+            } else {
+                logEvent("[Result] Failed verification ($successCount/$maxAttempts succeeded): $skipReason")
+            }
 
-        // If ping exceeds max ping threshold, skip speed test
-        if (avgPing > maxPingThreshold) {
-            return BenchmarkHistory(
-                profileName = "Config ($activeConfigType)",
-                profileType = activeConfigType,
-                packets = packets,
-                length = length,
-                interval = interval,
-                avgPingMs = avgPing,
-                speedMbps = 0.0,
-                success = true,
-                skipReason = "Ping > Limit",
-                ipAddress = testIp
-            )
-        }
-
-        // 2. Perform Speed Test if enabled
-        var speedMbps = 0.0
-        var skipReason: String? = null
-        if (runSpeedTestEnabled) {
-            val speedRequest = Request.Builder()
-                .url(speedTestTargetUrl)
-                .build()
-            val startTestTime = System.currentTimeMillis()
-            var totalDownloadedBytes = 0L
-            val buffer = ByteArray(16384)
-
-            try {
-                withContext(Dispatchers.IO) {
-                    client.newCall(speedRequest).execute().use { response ->
-                        if (response.isSuccessful) {
-                            val bodyStream = response.body?.byteStream()
-                            if (bodyStream != null) {
-                                while (true) {
-                                    val read = bodyStream.read(buffer)
-                                    if (read == -1) break
-                                    totalDownloadedBytes += read
-                                    val currentElapsed = System.currentTimeMillis() - startTestTime
-                                    // Soft-limit speed test duration to 4 seconds to conserve mobile data
-                                    if (currentElapsed > 4000) break
+            var speedMbps = 0.0
+            if (success && runSpeedTestEnabled) {
+                if (avgPing > maxPingThreshold) {
+                    logEvent("Avg latency ${avgPing.toInt()}ms is above maximum latency limit (${maxPingThreshold}ms). Skipping speed test.")
+                } else {
+                    logEvent("Initiating raw bandwidth download speed test...")
+                    try {
+                        val okHttpClient = OkHttpClient.Builder()
+                            .connectTimeout(timeoutSeconds.toLong(), TimeUnit.SECONDS)
+                            .readTimeout(timeoutSeconds.toLong(), TimeUnit.SECONDS)
+                            .build()
+                        val speedRequest = Request.Builder()
+                            .url(speedTestTargetUrl)
+                            .build()
+                        val startTestTime = System.currentTimeMillis()
+                        var totalDownloadedBytes = 0L
+                        val buffer = ByteArray(16384)
+                        
+                        okHttpClient.newCall(speedRequest).execute().use { response ->
+                            if (response.isSuccessful) {
+                                val bodyStream = response.body?.byteStream()
+                                if (bodyStream != null) {
+                                    while (true) {
+                                        val read = bodyStream.read(buffer)
+                                        if (read == -1) break
+                                        totalDownloadedBytes += read
+                                        val currentElapsed = System.currentTimeMillis() - startTestTime
+                                        if (currentElapsed > 3000) break // limit to 3s
+                                    }
                                 }
                             }
                         }
+                        val elapsedSeconds = (System.currentTimeMillis() - startTestTime) / 1000.0
+                        if (elapsedSeconds > 0 && totalDownloadedBytes > 10000) {
+                            speedMbps = (totalDownloadedBytes * 8.0) / (elapsedSeconds * 1_000_000.0)
+                            speedMbps = Math.round(speedMbps * 100.0) / 100.0
+                            logEvent("Speed test complete: $speedMbps Mbps (${(totalDownloadedBytes / 1024)} KB downloaded)")
+                        } else {
+                            logEvent("Speed test returned insufficient data.")
+                        }
+                    } catch (e: Exception) {
+                        logEvent("Speed test failed: ${e.localizedMessage}")
                     }
                 }
-                val elapsedSeconds = (System.currentTimeMillis() - startTestTime) / 1000.0
-                if (elapsedSeconds > 0 && totalDownloadedBytes > 30000) {
-                    speedMbps = (totalDownloadedBytes * 8.0) / (elapsedSeconds * 1_000_000.0)
-                } else {
-                    skipReason = "No download data"
-                }
-            } catch (e: Exception) {
-                skipReason = "Speed test error: ${e.localizedMessage}"
             }
-        } else {
-            skipReason = "Disabled"
-        }
 
-        return BenchmarkHistory(
-            profileName = "Config ($activeConfigType)",
-            profileType = activeConfigType,
-            packets = packets,
-            length = length,
-            interval = interval,
-            avgPingMs = avgPing,
-            speedMbps = speedMbps,
-            success = true,
-            skipReason = skipReason,
-            ipAddress = testIp
-        )
+            BenchmarkHistory(
+                profileName = "Config ($activeConfigType)",
+                profileType = activeConfigType,
+                packets = packets,
+                length = length,
+                interval = interval,
+                avgPingMs = Math.round(avgPing * 10.0) / 10.0,
+                speedMbps = speedMbps,
+                success = success,
+                skipReason = skipReason,
+                ipAddress = testIp
+            )
+        }
     }
 
     // High fidelity simulation to demonstrate parameters and provide an interactive workspace
@@ -648,7 +706,7 @@ class TunerViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
             }
-            root.toString(4) // Beautifully pretty printed!
+            root.toString(4).replace("\\/", "/") // Beautifully pretty printed!
         } catch (e: Exception) {
             jsonStr
         }
@@ -756,9 +814,9 @@ class TunerViewModel(application: Application) : AndroidViewModel(application) {
             
             activeConfigType = if (isWsType) "WS" else "XHTTP"
             if (isWsType) {
-                editedWsJson = root.toString(4)
+                editedWsJson = root.toString(4).replace("\\/", "/")
             } else {
-                editedXhttpJson = root.toString(4)
+                editedXhttpJson = root.toString(4).replace("\\/", "/")
             }
             jsonError = null
             
@@ -887,9 +945,9 @@ class TunerViewModel(application: Application) : AndroidViewModel(application) {
             }
             
             if (isWs) {
-                editedWsJson = root.toString(4)
+                editedWsJson = root.toString(4).replace("\\/", "/")
             } else {
-                editedXhttpJson = root.toString(4)
+                editedXhttpJson = root.toString(4).replace("\\/", "/")
             }
             jsonError = null
             saveConfigurations()
@@ -899,19 +957,67 @@ class TunerViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    // TCP Ping to measure direct endpoint connection latency (used for IP scanning in real mode)
+    // Real-world connection check for IP Scanning to ensure each discovered IP actually works with the active node config
     private suspend fun tcpPing(ip: String, port: Int, timeoutMs: Int): Double = withContext(Dispatchers.IO) {
         val start = System.nanoTime()
-        var socket: java.net.Socket? = null
         try {
-            socket = java.net.Socket()
-            socket.connect(java.net.InetSocketAddress(ip, port), timeoutMs)
-            val duration = (System.nanoTime() - start) / 1_000_000.0
-            duration
+            // Use standard/default fragment settings for scanning
+            val baseSocket = FragmentedSocket("1-1", "5-10", "10-20") { }
+            baseSocket.connect(InetSocketAddress(ip, port), timeoutMs)
+
+            val finalSocket = if (nodeSni.isNotEmpty()) {
+                val sslContext = SSLContext.getInstance("TLS")
+                sslContext.init(null, arrayOf(TrustAllManager), java.security.SecureRandom())
+                val sslSocketFactory = sslContext.socketFactory
+                
+                val sslSocket = sslSocketFactory.createSocket(
+                    baseSocket,
+                    nodeSni,
+                    port,
+                    true
+                ) as SSLSocket
+                sslSocket.soTimeout = timeoutMs
+                sslSocket.startHandshake()
+                sslSocket
+            } else {
+                baseSocket
+            }
+
+            val outputStream = finalSocket.getOutputStream()
+            val inputStream = finalSocket.getInputStream()
+            
+            val isWs = activeConfigType == "WS"
+            val requestStr = if (isWs) {
+                "GET $nodePath HTTP/1.1\r\n" +
+                "Host: $nodeHost\r\n" +
+                "Upgrade: websocket\r\n" +
+                "Connection: Upgrade\r\n" +
+                "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n" +
+                "Sec-WebSocket-Version: 13\r\n\r\n"
+            } else {
+                "GET $nodePath HTTP/1.1\r\n" +
+                "Host: $nodeHost\r\n" +
+                "Connection: close\r\n\r\n"
+            }
+
+            outputStream.write(requestStr.toByteArray(Charsets.UTF_8))
+            outputStream.flush()
+
+            val reader = inputStream.bufferedReader()
+            val responseLine = withTimeoutOrNull(timeoutMs.toLong()) {
+                reader.readLine()
+            }
+
+            try { finalSocket.close() } catch (e: Exception) {}
+
+            if (responseLine != null && (responseLine.startsWith("HTTP/1.1") || responseLine.startsWith("HTTP/1.0"))) {
+                val duration = (System.nanoTime() - start) / 1_000_000.0
+                duration
+            } else {
+                -1.0
+            }
         } catch (e: Exception) {
             -1.0
-        } finally {
-            try { socket?.close() } catch (ex: Exception) {}
         }
     }
 
@@ -947,11 +1053,7 @@ class TunerViewModel(application: Application) : AndroidViewModel(application) {
             val total = ipsList.size
 
             for ((index, ip) in ipsList.withIndex()) {
-                val pingMs = if (isRealProxyMode) {
-                    tcpPing(ip, 443, 2000)
-                } else {
-                    simulatedTcpPing(ip)
-                }
+                val pingMs = tcpPing(ip, nodePort, 2000)
 
                 results.add(ScannedIp(ip = ip, latencyMs = pingMs, success = pingMs > 0))
                 scanProgress = (index + 1).toFloat() / total
@@ -976,4 +1078,123 @@ class TunerViewModel(application: Application) : AndroidViewModel(application) {
     fun getTopTenForType(type: String): Flow<List<BenchmarkHistory>> {
         return repository.getTopTenForType(type)
     }
+}
+
+// Custom socket that splits TLS ClientHello packet into smaller chunks with delay, mimicking Xray client fragmenting
+class FragmentedSocket(
+    private val packets: String,
+    private val length: String,
+    private val interval: String,
+    private val onLog: (String) -> Unit = {}
+) : java.net.Socket() {
+    private var isFirstWrite = true
+
+    override fun getOutputStream(): java.io.OutputStream {
+        val originalStream = super.getOutputStream()
+        return object : java.io.FilterOutputStream(originalStream) {
+            override fun write(b: ByteArray, off: Int, len: Int) {
+                // Check if this is the initial TLS ClientHello record (0x16 is Handshake, 0x03 is major TLS version)
+                if (isFirstWrite && len > 5 && b[off] == 0x16.toByte() && b[off + 1] == 0x03.toByte()) {
+                    isFirstWrite = false
+                    try {
+                        onLog("Intercepted TLS ClientHello record (${len} bytes). Applying fragmentation...")
+                        fragmentAndWrite(originalStream, b, off, len)
+                    } catch (e: Exception) {
+                        onLog("Fragmentation error: ${e.localizedMessage}. Falling back to standard write.")
+                        originalStream.write(b, off, len)
+                    }
+                } else {
+                    originalStream.write(b, off, len)
+                }
+            }
+
+            override fun write(b: ByteArray) {
+                write(b, 0, b.size)
+            }
+
+            override fun write(b: Int) {
+                originalStream.write(b)
+            }
+        }
+    }
+
+    private fun fragmentAndWrite(out: java.io.OutputStream, b: ByteArray, off: Int, len: Int) {
+        val parsedPackets = packets.trim().lowercase()
+        val parsedLength = length.trim()
+        val parsedInterval = interval.trim()
+
+        val (minLen, maxLen) = parseRange(parsedLength, defaultMin = 5, defaultMax = 10)
+        val (minInterval, maxInterval) = parseRange(parsedInterval, defaultMin = 10, defaultMax = 30)
+
+        if (parsedPackets == "tlshello") {
+            // "tlshello" mode: split immediately after the TLS header (first 5 bytes)
+            onLog("Mode 'tlshello': Splitting immediately after TLS record header (first 5 bytes)...")
+            out.write(b, off, 5)
+            out.flush()
+            val delayMs = if (minInterval == maxInterval) minInterval.toLong() else kotlin.random.Random.nextLong(minInterval.toLong(), maxInterval.toLong())
+            onLog("Waiting ${delayMs}ms before writing remainder...")
+            Thread.sleep(delayMs)
+            out.write(b, off + 5, len - 5)
+            out.flush()
+            onLog("Wrote remainder of ClientHello (${len - 5} bytes).")
+        } else {
+            // Packet-based fragmented write
+            val (minPackets, maxPackets) = parseRange(parsedPackets, defaultMin = 1, defaultMax = 3)
+            val packetsToFragment = if (minPackets == maxPackets) minPackets else kotlin.random.Random.nextInt(minPackets, maxPackets + 1)
+            onLog("Mode 'packet': Fragmenting ClientHello into $packetsToFragment packets with length $parsedLength and interval ${parsedInterval}ms...")
+
+            var currentIndex = off
+            val endIndex = off + len
+            var fragmentsDone = 0
+
+            while (currentIndex < endIndex) {
+                if (fragmentsDone < packetsToFragment) {
+                    val chunkSize = if (minLen == maxLen) minLen else kotlin.random.Random.nextInt(minLen, maxLen + 1)
+                    val writeLen = Math.min(chunkSize, endIndex - currentIndex)
+                    
+                    onLog("Sending fragment ${fragmentsDone + 1}: writing $writeLen bytes...")
+                    out.write(b, currentIndex, writeLen)
+                    out.flush()
+                    currentIndex += writeLen
+                    fragmentsDone++
+
+                    if (currentIndex < endIndex) {
+                        val delayMs = if (minInterval == maxInterval) minInterval.toLong() else kotlin.random.Random.nextLong(minInterval.toLong(), maxInterval.toLong())
+                        onLog("Waiting ${delayMs}ms before next fragment...")
+                        Thread.sleep(delayMs)
+                    }
+                } else {
+                    // Write remaining payload directly
+                    val writeLen = endIndex - currentIndex
+                    onLog("Writing remaining $writeLen bytes directly...")
+                    out.write(b, currentIndex, writeLen)
+                    out.flush()
+                    break
+                }
+            }
+        }
+    }
+
+    private fun parseRange(rangeStr: String, defaultMin: Int, defaultMax: Int): Pair<Int, Int> {
+        return try {
+            val parts = rangeStr.split("-")
+            if (parts.size == 2) {
+                val min = parts[0].trim().toIntOrNull() ?: defaultMin
+                val max = parts[1].trim().toIntOrNull() ?: defaultMax
+                Pair(min, max)
+            } else {
+                val single = rangeStr.trim().toIntOrNull() ?: defaultMin
+                Pair(single, single)
+            }
+        } catch (e: Exception) {
+            Pair(defaultMin, defaultMax)
+        }
+    }
+}
+
+// Bypasses certificate checks to allow ping/connection checking to arbitrary secure endpoints
+private object TrustAllManager : javax.net.ssl.X509TrustManager {
+    override fun checkClientTrusted(chain: Array<out java.security.cert.X509Certificate>?, authType: String?) {}
+    override fun checkServerTrusted(chain: Array<out java.security.cert.X509Certificate>?, authType: String?) {}
+    override fun getAcceptedIssuers(): Array<java.security.cert.X509Certificate> = emptyArray()
 }
