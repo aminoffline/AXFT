@@ -1,4 +1,4 @@
-**this was fork from powershel script for fragment tester that turn in too a more modern powershell script that can handel xhttp protocol than by power of AI and android AiStudio it become and android app
+**this was fork from powershell script for fragment tester that turn in too a more modern powershell script that can handel xhttp protocol than by power of AI and android AiStudio it become and android app
 **
 
 
